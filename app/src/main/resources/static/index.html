@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Driver Insights — POC</title>
+<style>
+  :root { --bg:#0f1420; --panel:#1a2233; --line:#2a3550; --text:#e6ecf7; --dim:#8b9bb8; --accent:#4f8ef7; --ok:#37b26c; --warn:#e0a13a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 22px; border-bottom:1px solid var(--line); display:flex; gap:14px; align-items:baseline; }
+  header h1 { font-size:16px; margin:0; }
+  header span { color:var(--dim); font-size:12px; }
+  main { display:grid; grid-template-columns: 1fr 380px; gap:0; height:calc(100vh - 53px); }
+  #chat { display:flex; flex-direction:column; border-right:1px solid var(--line); }
+  #log { flex:1; overflow-y:auto; padding:20px; }
+  .msg { max-width:78%; padding:10px 14px; border-radius:10px; margin-bottom:12px; white-space:pre-wrap; }
+  .user { background:var(--accent); margin-left:auto; }
+  .bot  { background:var(--panel); border:1px solid var(--line); }
+  .degraded { border-left:3px solid var(--warn); }
+  form { display:flex; gap:10px; padding:14px; border-top:1px solid var(--line); }
+  input[type=text] { flex:1; padding:10px 12px; border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  button { padding:10px 16px; border-radius:8px; border:0; background:var(--accent); color:#fff; cursor:pointer; font-weight:600; }
+  button.small { padding:4px 10px; font-size:12px; }
+  button.ok { background:var(--ok); }
+  aside { overflow-y:auto; padding:18px; }
+  aside h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:18px 0 8px; }
+  .cite { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:8px; font-size:12.5px; }
+  .cite b { color:var(--accent); }
+  .cite code { display:block; margin-top:6px; color:var(--dim); font-size:11px; overflow-x:auto; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:8px; font-size:12.5px; }
+  .setup { display:flex; gap:8px; margin-bottom:6px; flex-wrap:wrap; }
+  #setupStatus { color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+<header><h1>Driver Insights</h1><span>POC — ask why a driver is classified the way it is</span></header>
+<main>
+  <section id="chat">
+    <div id="log">
+      <div class="msg bot">Hi! First run the demo setup on the right (ingests the sample dictionary + Excel queries, then approve the rule card). Then try: <b>“Why is the Treadmill classified as heavy?”</b></div>
+    </div>
+    <form id="f">
+      <input type="text" id="q" placeholder="Why is product X heavy?" autocomplete="off">
+      <button>Ask</button>
+    </form>
+  </section>
+  <aside>
+    <h2>Demo setup</h2>
+    <div class="setup">
+      <button class="small" onclick="ingestSamples()">1 · Ingest samples</button>
+      <button class="small" onclick="loadPending()">2 · Load pending cards</button>
+    </div>
+    <div id="setupStatus"></div>
+    <div id="pending"></div>
+    <h2>Provenance — last answer</h2>
+    <div id="citations"><span style="color:var(--dim)">Ask a question to see evidence here.</span></div>
+  </aside>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const log = (text, cls) => {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls; d.textContent = text;
+  $('#log').appendChild(d); $('#log').scrollTop = 1e9;
+};
+
+$('#f').addEventListener('submit', async e => {
+  e.preventDefault();
+  const q = $('#q').value.trim(); if (!q) return;
+  $('#q').value = ''; log(q, 'user');
+  try {
+    const r = await fetch('/api/v1/chat', { method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({question:q, module:'drivers'}) });
+    const a = await r.json();
+    if (!r.ok) { log('Error: ' + (a.error||r.status), 'bot'); return; }
+    log(a.answer, 'bot' + (a.degraded ? ' degraded' : ''));
+    $('#citations').innerHTML = (a.citations||[]).map(c =>
+      `<div class="cite"><b>${c.type}</b> — ${c.source}<code>${escapeHtml(c.detail)}</code></div>`
+    ).join('') || '<span style="color:var(--dim)">No evidence used.</span>';
+  } catch (err) { log('Request failed: ' + err, 'bot'); }
+});
+
+async function ingestSamples() {
+  $('#setupStatus').textContent = 'Ingesting…';
+  const md = await (await fetch('/samples/driver_dictionary.md')).blob();
+  const fd1 = new FormData(); fd1.append('file', new File([md], 'driver_dictionary.md'));
+  const r1 = await fetch('/api/v1/modules/drivers/documents', {method:'POST', body:fd1});
+  const xl = await (await fetch('/samples/driver_queries.xlsx')).blob();
+  const fd2 = new FormData();
+  fd2.append('file', new File([xl], 'driver_queries.xlsx'));
+  fd2.append('tabs', 'Driver Queries');
+  const r2 = await fetch('/api/v1/modules/drivers/excel', {method:'POST', body:fd2});
+  const j1 = await r1.json(), j2 = await r2.json();
+  $('#setupStatus').textContent =
+    `dictionary: ${j1.action} · excel: ${j2.action} (${j2.ruleCards ?? 0} rule cards extracted)`;
+}
+
+async function loadPending() {
+  const cards = await (await fetch('/api/v1/review/rule-cards?status=pending')).json();
+  $('#pending').innerHTML = cards.length === 0
+    ? '<div class="card">No pending cards.</div>'
+    : cards.map(c => `<div class="card"><b>${c.driver_key}</b> — ${c.source_doc} (v${c.doc_version})<br>
+        ${escapeHtml(c.english_text)}<br><br>
+        <button class="small ok" onclick="review('${c.id}','approve')">Approve</button>
+        <button class="small" onclick="review('${c.id}','reject')">Reject</button></div>`).join('');
+}
+
+async function review(id, decision) {
+  await fetch(`/api/v1/review/rule-cards/${id}/${decision}`, {method:'POST'});
+  loadPending();
+}
+
+function escapeHtml(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+</script>
+</body>
+</html>

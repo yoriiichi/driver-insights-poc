@@ -1,0 +1,8 @@
+target/
+*.class
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+.idea/
+.vscode/
