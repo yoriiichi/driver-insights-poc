@@ -59,7 +59,7 @@ public class HybridRetriever {
     }
 
     /** Reciprocal rank fusion: score(d) = sum over lists of 1 / (RRF_K + rank). */
-    static List<Evidence> fuse(List<List<Map<String, Object>>> rankedLists, int k) {
+    public static List<Evidence> fuse(List<List<Map<String, Object>>> rankedLists, int k) {
         Map<UUID, Double> scores = new HashMap<>();
         Map<UUID, Map<String, Object>> rows = new HashMap<>();
         for (List<Map<String, Object>> list : rankedLists) {

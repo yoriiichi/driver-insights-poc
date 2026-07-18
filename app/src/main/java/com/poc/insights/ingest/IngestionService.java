@@ -119,7 +119,7 @@ public class IngestionService {
         return cards;
     }
 
-    static List<String> chunkText(String text) {
+    public static List<String> chunkText(String text) {
         // POC chunking: split on markdown h2 sections, fall back to ~600-char windows
         List<String> out = new ArrayList<>();
         for (String section : text.split("(?m)^## ")) {
@@ -146,7 +146,7 @@ public class IngestionService {
         return 0; // report enrichment is out of POC scope; version visible via API
     }
 
-    static String sha256(byte[] content) {
+    public static String sha256(byte[] content) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
         } catch (Exception e) {

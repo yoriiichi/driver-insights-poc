@@ -60,8 +60,8 @@ public class LlmClient {
         }
     }
 
-    String deterministicCompose(List<Evidence> chunks, Map<String, Object> rule,
-                                List<Map<String, Object>> rows, boolean degraded) {
+    public String deterministicCompose(List<Evidence> chunks, Map<String, Object> rule,
+                                       List<Map<String, Object>> rows, boolean degraded) {
         StringBuilder sb = new StringBuilder();
         if (!rows.isEmpty()) {
             Map<String, Object> r = rows.get(0);
@@ -75,7 +75,7 @@ public class LlmClient {
                 else classification = String.valueOf(e.getValue());
             }
             sb.append(name).append(" is classified as '").append(classification).append("'")
-              .append(" because its ").append(humanize(measureCol)).append(" is ").append(measure).append(". ");
+                    .append(" because its ").append(humanize(measureCol)).append(" is ").append(measure).append(". ");
             if (rule != null) {
                 sb.append("The rule: ").append(rule.get("english_text")).append(" ");
             }
