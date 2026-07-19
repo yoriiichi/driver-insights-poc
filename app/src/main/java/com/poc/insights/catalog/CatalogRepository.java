@@ -5,6 +5,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import com.poc.insights.vectorstore.VectorStore;
+
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -49,11 +51,17 @@ public class CatalogRepository {
         return hashes.stream().findFirst();
     }
 
+    /** New version id plus the ids of the versions it supersedes (for vector-store cleanup). */
+    public record NewVersion(UUID id, List<UUID> supersededVersionIds) {}
+
     /** Creates the next document version and marks prior chunks/rule-cards of this doc stale. */
-    public UUID newVersion(UUID documentId, String contentHash) {
+    public NewVersion newVersion(UUID documentId, String contentHash) {
         Integer next = jdbc.queryForObject(
                 "SELECT COALESCE(MAX(version_no), 0) + 1 FROM document_version WHERE document_id = ?",
                 Integer.class, documentId);
+        List<UUID> superseded = jdbc.queryForList(
+                "SELECT id FROM document_version WHERE document_id = ? AND version_no < ?",
+                UUID.class, documentId, next);
         UUID versionId = jdbc.queryForObject("""
                 INSERT INTO document_version (document_id, version_no, content_hash)
                 VALUES (?, ?, ?) RETURNING id
@@ -72,14 +80,14 @@ public class CatalogRepository {
                 DELETE FROM chunk WHERE doc_version_id IN (
                     SELECT id FROM document_version WHERE document_id = ? AND version_no < ?)
                 """, documentId, next);
-        return versionId;
+        return new NewVersion(versionId, superseded);
     }
 
-    public void insertChunk(UUID docVersionId, UUID moduleId, String content, float[] embedding) {
-        jdbc.update("""
+    public UUID insertChunk(UUID docVersionId, UUID moduleId, String content, float[] embedding) {
+        return jdbc.queryForObject("""
                 INSERT INTO chunk (doc_version_id, module_id, content, embedding)
-                VALUES (?, ?, ?, ?::vector)
-                """, docVersionId, moduleId, content, toVectorLiteral(embedding));
+                VALUES (?, ?, ?, ?::vector) RETURNING id
+                """, UUID.class, docVersionId, moduleId, content, toVectorLiteral(embedding));
     }
 
     public UUID insertExtractedQuery(UUID docVersionId, String tab, String sql, String dialect, String status) {
@@ -129,6 +137,39 @@ public class CatalogRepository {
                 """, moduleId);
     }
 
+    /**
+     * Full lineage of one driver's rule: the approved card plus its stale
+     * predecessors, newest document version first. Powers the "how did this
+     * driver change" narrative in explain-only answers.
+     */
+    public List<Map<String, Object>> ruleCardHistory(UUID moduleId, String driverKey) {
+        return jdbc.queryForList("""
+                SELECT rc.review_status, rc.driver_key, rc.english_text,
+                       rc.canonical_rule::text AS canonical_rule, eq.raw_sql,
+                       sd.name AS source_doc, dv.version_no AS doc_version
+                FROM rule_card rc
+                JOIN extracted_query eq ON eq.id = rc.extracted_query_id
+                JOIN document_version dv ON dv.id = eq.doc_version_id
+                JOIN source_document sd ON sd.id = dv.document_id
+                WHERE rc.module_id = ? AND rc.driver_key = ?
+                  AND rc.review_status IN ('approved','stale')
+                ORDER BY dv.version_no DESC
+                """, moduleId, driverKey);
+    }
+
+    /** Every chunk's embedding, for rebuilding an empty vector-store serving copy. */
+    public List<VectorStore.ChunkVector> allChunkVectors() {
+        return jdbc.query("""
+                SELECT id, doc_version_id, module_id, embedding::text AS embedding
+                FROM chunk
+                """,
+                (rs, i) -> new VectorStore.ChunkVector(
+                        (UUID) rs.getObject("id"),
+                        (UUID) rs.getObject("doc_version_id"),
+                        (UUID) rs.getObject("module_id"),
+                        parseVectorLiteral(rs.getString("embedding"))));
+    }
+
     public void audit(String correlationId, String question, UUID moduleId,
                       String evidenceJson, String executedSql, String answer) {
         jdbc.update("""
@@ -144,5 +185,16 @@ public class CatalogRepository {
             sb.append(v[i]);
         }
         return sb.append(']').toString();
+    }
+
+    public static float[] parseVectorLiteral(String literal) {
+        String body = literal.substring(1, literal.length() - 1).trim();
+        if (body.isEmpty()) return new float[0];
+        String[] parts = body.split(",");
+        float[] v = new float[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            v[i] = Float.parseFloat(parts[i].trim());
+        }
+        return v;
     }
 }

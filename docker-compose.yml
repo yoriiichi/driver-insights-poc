@@ -18,6 +18,33 @@ services:
     build: ./extractor
     ports: ["8000:8000"]
 
+  # Approach B serving copy — started only with: docker compose --profile milvus up
+  # Single-container standalone (embedded etcd + local storage): laptop-POC shape,
+  # not the production 3-container etcd/minio/standalone layout.
+  milvus:
+    image: milvusdb/milvus:v2.6.20
+    profiles: ["milvus"]
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+      # without this the 2.6 image assumes distributed mode and aborts on embedded etcd
+      DEPLOY_MODE: STANDALONE
+    volumes:
+      - ./docker/milvus/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
+      - milvus-data:/var/lib/milvus
+    ports: ["19530:19530", "9091:9091"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
   app:
     build: ./app
     depends_on:
@@ -32,6 +59,13 @@ services:
       APP_EXTRACTOR_URL: http://extractor:8000
       APP_LLM_MODE: ${APP_LLM_MODE:-mock}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # pgvector (default) | milvus — milvus additionally needs --profile milvus
+      VECTORSTORE_MODE: ${VECTORSTORE_MODE:-pgvector}
+      MILVUS_URI: ${MILVUS_URI:-http://milvus:19530}
+      MILVUS_COLLECTION: ${MILVUS_COLLECTION:-chunks}
     volumes:
       - ./samples:/srv/samples:ro
     ports: ["8080:8080"]
+
+volumes:
+  milvus-data:

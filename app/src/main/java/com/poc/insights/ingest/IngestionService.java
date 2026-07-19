@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.poc.insights.catalog.CatalogRepository;
 import com.poc.insights.retrieval.EmbeddingService;
+import com.poc.insights.vectorstore.VectorStore;
 
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
@@ -35,12 +36,15 @@ public class IngestionService {
 
     private final CatalogRepository catalog;
     private final EmbeddingService embeddings;
+    private final VectorStore vectorStore;
     private final RestClient extractor;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public IngestionService(CatalogRepository catalog, EmbeddingService embeddings, RestClient extractorClient) {
+    public IngestionService(CatalogRepository catalog, EmbeddingService embeddings,
+                            VectorStore vectorStore, RestClient extractorClient) {
         this.catalog = catalog;
         this.embeddings = embeddings;
+        this.vectorStore = vectorStore;
         this.extractor = extractorClient;
     }
 
@@ -55,11 +59,19 @@ public class IngestionService {
             log.info("doc={} unchanged (hash match), skipping", docName);
             return new IngestReport(docName, "skipped_unchanged", -1, 0, 0);
         }
-        UUID versionId = catalog.newVersion(docId, hash);
+        // Postgres (system of record) commits first; the vector store then syncs
+        // its serving copy and the count reconciliation gates the run.
+        CatalogRepository.NewVersion version = catalog.newVersion(docId, hash);
+        vectorStore.deleteForDocVersions(version.supersededVersionIds());
         List<String> chunks = chunkText(new String(content));
+        List<VectorStore.ChunkVector> vectors = new ArrayList<>(chunks.size());
         for (String c : chunks) {
-            catalog.insertChunk(versionId, moduleId, c, embeddings.embed(c));
+            float[] embedding = embeddings.embed(c);
+            UUID chunkId = catalog.insertChunk(version.id(), moduleId, c, embedding);
+            vectors.add(new VectorStore.ChunkVector(chunkId, version.id(), moduleId, embedding));
         }
+        vectorStore.upsert(vectors);
+        verifyReconciled(docName, chunks.size(), vectorStore.countForDocVersion(version.id()));
         log.info("doc={} ingested, chunks={}", docName, chunks.size());
         return new IngestReport(docName, "ingested", currentVersion(chunks), chunks.size(), 0);
     }
@@ -73,7 +85,10 @@ public class IngestionService {
         if (catalog.latestHash(docId).map(hash::equals).orElse(false)) {
             return new IngestReport(docName, "skipped_unchanged", -1, 0, 0);
         }
-        UUID versionId = catalog.newVersion(docId, hash);
+        CatalogRepository.NewVersion version = catalog.newVersion(docId, hash);
+        // Excel docs carry no chunks, but superseded-version cleanup stays uniform.
+        vectorStore.deleteForDocVersions(version.supersededVersionIds());
+        UUID versionId = version.id();
 
         int cards = 0;
         try (InputStream in = new java.io.ByteArrayInputStream(content);
@@ -140,6 +155,14 @@ public class IngestionService {
         if (row.getCell(idx) == null) return dflt;
         String v = row.getCell(idx).getStringCellValue();
         return v == null || v.isBlank() ? dflt : v.trim();
+    }
+
+    /** Dual-store reconciliation gate: a drifted serving copy fails the run loudly. */
+    public static void verifyReconciled(String document, long expected, long actual) {
+        if (expected != actual) {
+            throw new IllegalStateException("RECONCILIATION_MISMATCH: doc=" + document
+                    + " expected=" + expected + " serving=" + actual);
+        }
     }
 
     private static int currentVersion(List<?> ignored) {

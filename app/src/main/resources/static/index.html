@@ -74,7 +74,7 @@ $('#f').addEventListener('submit', async e => {
       body: JSON.stringify({question:q, module:'drivers'}) });
     const a = await r.json();
     if (!r.ok) { log('Error: ' + (a.error||r.status), 'bot'); return; }
-    log(a.answer, 'bot' + (a.degraded ? ' degraded' : ''));
+    log(a.answer, 'bot' + (a.retrievalDegraded ? ' degraded' : ''));
     $('#citations').innerHTML = (a.citations||[]).map(c =>
       `<div class="cite"><b>${c.type}</b> — ${c.source}<code>${escapeHtml(c.detail)}</code></div>`
     ).join('') || '<span style="color:var(--dim)">No evidence used.</span>';

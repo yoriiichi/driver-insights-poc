@@ -1,0 +1,7 @@
+# Embedded-etcd config for the single-container Milvus standalone POC service
+# (same shape as the official standalone_embed.sh setup).
+listen-client-urls: http://0.0.0.0:2379
+advertise-client-urls: http://0.0.0.0:2379
+quota-backend-bytes: 4294967296
+auto-compaction-mode: revision
+auto-compaction-retention: '1000'

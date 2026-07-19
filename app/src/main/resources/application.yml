@@ -22,6 +22,11 @@ app:
     password: ${APP_DATALAYER_PASSWORD:ro_password}
   extractor:
     url: ${APP_EXTRACTOR_URL:http://localhost:8000}
+  vectorstore:
+    mode: ${VECTORSTORE_MODE:pgvector}   # pgvector | milvus
+  milvus:
+    uri: ${MILVUS_URI:http://localhost:19530}
+    collection: ${MILVUS_COLLECTION:chunks}
   llm:
     mode: ${APP_LLM_MODE:mock}          # mock | anthropic
     api-key: ${ANTHROPIC_API_KEY:}

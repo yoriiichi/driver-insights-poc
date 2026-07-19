@@ -17,11 +17,13 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
- * Answer composer.
+ * Explain-only answer composer: stitches the approved rule, its version
+ * history, and dictionary context into a lineage explanation. No live data is
+ * ever queried — the only numbers available are those frozen in rule cards.
  *
- * mock mode (default, zero keys): deterministic template assembly — the answer is
- * literally stitched from rule text + query rows, which is the strongest possible
- * demonstration of "no hallucinated numbers".
+ * mock mode (default, zero keys): deterministic template assembly — the answer
+ * is literally stitched from rule + history text, which is the strongest
+ * possible demonstration of "no hallucinated numbers".
  *
  * anthropic mode (APP_LLM_MODE=anthropic + ANTHROPIC_API_KEY): the LLM rewrites the
  * SAME evidence into friendlier prose under a no-arithmetic instruction; any failure
@@ -46,9 +48,13 @@ public class LlmClient {
         this.model = model;
     }
 
-    public String compose(String question, List<Evidence> chunks, Map<String, Object> rule,
-                          List<Map<String, Object>> rows, boolean degraded) {
-        String deterministic = deterministicCompose(chunks, rule, rows, degraded);
+    /**
+     * @param ruleHistory approved card first, then stale predecessors
+     *                    (CatalogRepository.ruleCardHistory order)
+     */
+    public String compose(String question, List<Evidence> chunks,
+                          List<Map<String, Object>> ruleHistory, boolean retrievalDegraded) {
+        String deterministic = deterministicCompose(chunks, ruleHistory, retrievalDegraded);
         if (!"anthropic".equalsIgnoreCase(mode) || apiKey.isBlank()) {
             return deterministic;
         }
@@ -60,42 +66,50 @@ public class LlmClient {
         }
     }
 
-    public String deterministicCompose(List<Evidence> chunks, Map<String, Object> rule,
-                                       List<Map<String, Object>> rows, boolean degraded) {
+    public String deterministicCompose(List<Evidence> chunks,
+                                       List<Map<String, Object>> ruleHistory, boolean retrievalDegraded) {
         StringBuilder sb = new StringBuilder();
-        if (!rows.isEmpty()) {
-            Map<String, Object> r = rows.get(0);
-            Object name = r.get("product_name");
-            String classification = null;
-            Object measure = null;
-            String measureCol = null;
-            for (Map.Entry<String, Object> e : r.entrySet()) {
-                if (e.getKey().equals("product_name")) continue;
-                if (e.getValue() instanceof Number) { measure = e.getValue(); measureCol = e.getKey(); }
-                else classification = String.valueOf(e.getValue());
+        Map<String, Object> current = ruleHistory == null || ruleHistory.isEmpty()
+                ? null : ruleHistory.get(0);
+        if (current != null) {
+            sb.append(current.get("english_text")).append(" ");
+            Map<String, Object> prior = priorVersion(ruleHistory);
+            if (prior != null) {
+                sb.append("This rule changed in ").append(current.get("source_doc"))
+                        .append(" v").append(current.get("doc_version"))
+                        .append(": previously (v").append(prior.get("doc_version")).append(") — ")
+                        .append(prior.get("english_text")).append(" ");
             }
-            sb.append(name).append(" is classified as '").append(classification).append("'")
-                    .append(" because its ").append(humanize(measureCol)).append(" is ").append(measure).append(". ");
-            if (rule != null) {
-                sb.append("The rule: ").append(rule.get("english_text")).append(" ");
-            }
-        } else if (rule != null) {
-            sb.append(rule.get("english_text")).append(" ");
+        } else {
+            sb.append("No approved calculation rule matches this question yet. ");
         }
         if (chunks != null && !chunks.isEmpty()) {
             sb.append("Business context: ").append(snippetOf(chunks.get(0).content()));
         }
-        if (degraded) {
-            sb.append(" [Note: live data was unavailable; this answer uses the approved rule and dictionary only.]");
+        if (retrievalDegraded) {
+            sb.append(" [Note: semantic search was unavailable; evidence came from keyword search only.]");
         }
         return sb.toString().trim();
     }
 
+    /** Newest stale predecessor whose text actually differs from the approved rule. */
+    private static Map<String, Object> priorVersion(List<Map<String, Object>> history) {
+        Object currentText = history.get(0).get("english_text");
+        for (int i = 1; i < history.size(); i++) {
+            if (!currentText.equals(history.get(i).get("english_text"))) {
+                return history.get(i);
+            }
+        }
+        return null;
+    }
+
     private String anthropicCompose(String question, String evidenceAnswer) throws Exception {
-        String system = "You rewrite the provided evidence-based answer into clear plain English for a "
-                + "non-technical audience. STRICT RULES: use ONLY facts and numbers present in the draft; "
-                + "never compute, estimate, or add numbers; never mention SQL or table names; keep it under "
-                + "120 words. If you cannot comply, return the draft unchanged.";
+        String system = "You rewrite the provided evidence into a clear plain-English explanation of how "
+                + "a business driver is calculated and how it changed across document versions. STRICT "
+                + "RULES: use ONLY facts and numbers present in the draft; never compute, estimate, or "
+                + "add numbers; never claim to know current data values — this system does not query "
+                + "live data; never mention SQL or table names; keep it under 150 words. If you cannot "
+                + "comply, return the draft unchanged.";
         String body = mapper.writeValueAsString(Map.of(
                 "model", model,
                 "max_tokens", 400,
@@ -114,10 +128,6 @@ public class LlmClient {
             throw new IllegalStateException("LLM_UNAVAILABLE: http " + resp.statusCode());
         }
         return mapper.readTree(resp.body()).path("content").path(0).path("text").asText(evidenceAnswer);
-    }
-
-    private static String humanize(String col) {
-        return col == null ? "value" : col.replace('_', ' ');
     }
 
     private static String snippetOf(String s) {

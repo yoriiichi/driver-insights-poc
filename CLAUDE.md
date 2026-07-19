@@ -6,13 +6,13 @@ AI-powered insights platform: plain-English questions about business metrics/ent
 
 1. **First action every session** (except messages prefixed `quick:`): read `MEMORY.md` at repo root and follow its Protocol block exactly. Standing Context there = synced cache; owner sources are canonical and win conflicts. Never ask Yash to re-explain the project.
 2. **If `MEMORY.md` is missing or unreadable: say so immediately and stop.** Never proceed on remembered or assumed project context.
-3. Ownership: **Notion design pages (HLD/LLD/Action Plan) = design canon · repo code + README = implementation reality · `MEMORY.md` = session memory + decision state.** docx/exports = snapshots. The doc map lives in `MEMORY.md`.
-4. `quick:` messages: throwaway questions only — no design edits, no memory writes, no Notion writes under `quick:`.
+3. Ownership: **repo `docs/*` (requirements/plan/HLD/LLD) = design canon · repo code + README = implementation reality · `MEMORY.md` = session memory + decision state.** Notion retired 2026-07-19 — pages frozen, historical only, never treat them as current. The doc map lives in `MEMORY.md`.
+4. `quick:` messages: throwaway questions only — no design edits, no memory writes, no `docs/*` writes under `quick:`.
 
 ## Working rules (non-negotiable)
 
-1. **No side-effectful actions without explicit approval** — git pushes, Notion writes, deletions, external API writes. State the plan, wait. "Have you included X?" is a question, not an instruction to act. **Sole standing exception:** the `MEMORY.md` WIP-uncommitted append defined in its Protocol block (loss insurance) is pre-approved.
-2. **Design changes**: propose in chat → Yash approves → implement → update the matching Notion page (Notion write itself needs approval) → record in `MEMORY.md` Decision Log at commit.
+1. **No side-effectful actions without explicit approval** — git pushes, deletions, external API writes. State the plan, wait. "Have you included X?" is a question, not an instruction to act. **Sole standing exception:** the `MEMORY.md` WIP-uncommitted append defined in its Protocol block (loss insurance) is pre-approved.
+2. **Design changes**: propose in chat → Yash approves → implement → update the matching `docs/*` page in the same change → record in `MEMORY.md` Decision Log at commit.
 3. **Challenge design choices freely**; propose alternatives with trade-offs; name failure modes before answering. Brainstorming stage — nothing is sacred except the invariants below.
 4. **Verify before asserting** anything version/price/API-status dependent (Milvus, Spring AI, pgvector, Azure model availability). Training knowledge may be stale. Market/competitive claims: search who already built this or adjacent, extract gaps and strengths, cite sources + dates, separate fact from opinion.
 5. Ambiguous or high-stakes → ask first. Clear-cut → just do it. Direct, concise; skip basics.
@@ -29,9 +29,15 @@ AI-powered insights platform: plain-English questions about business metrics/ent
 ## Where things live
 
 - Architecture decision state, stack, repo layout, error taxonomy, config, milestones, current status → `MEMORY.md` (Standing Context + Decision Log).
-- Full design detail → Notion pages linked in `MEMORY.md` §Doc map.
+- Full design detail → repo `docs/` (design canon; migrated from Notion 2026-07-19, index at `docs/README.md`).
 - POC→production gaps → repo `README.md`. Read it before assuming any target-layout component exists.
 
 ## Commands
 
-_TBD — populate from Makefile/compose once the repo is being actively built (build, test, run, evals). Highest-leverage section of this file; add it first._
+- `make run` — pgvector-mode stack (db + extractor + app) via docker compose; UI at `localhost:8080`
+- `make run-milvus` — same stack served by Milvus (`VECTORSTORE_MODE=milvus`, compose profile `milvus`)
+- `make demo` — end-to-end curl walkthrough incl. the v2 rule-change narrative (stack must be running)
+- `make test` — extractor pytest suite · Java units: `cd app && mvn test`
+- `make test-milvus` — Java tests + Milvus Testcontainers IT (`mvn test -Pmilvus-it`, needs Docker)
+- `make clean` — tear down compose stack + volumes (incl. milvus profile)
+- Regenerate samples: `python3 scripts/make_samples.py` (needs `openpyxl`)

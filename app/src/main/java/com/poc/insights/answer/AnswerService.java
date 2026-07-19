@@ -6,25 +6,27 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.poc.insights.catalog.CatalogRepository;
-import com.poc.insights.gateway.QueryGateway;
 import com.poc.insights.retrieval.HybridRetriever;
 import com.poc.insights.retrieval.HybridRetriever.Evidence;
+import com.poc.insights.retrieval.HybridRetriever.Retrieved;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Orchestrates: entity detection -> rule lookup -> hybrid retrieval ->
- * (optional) grounded query -> composed answer with citations.
+ * Explain-only orchestration (decision 2026-07-19): rule matching -> hybrid
+ * retrieval -> composed lineage explanation with citations. Answers stitch the
+ * dictionary, the approved rule, and the rule's version history — the data
+ * layer is never queried, so the only numbers allowed are those frozen in
+ * approved rule cards.
  *
- * Invariant (NFR-3): every number in the answer comes verbatim from either an
- * approved rule card or an executed query result. The composer (mock or LLM)
- * receives evidence only; the LLM path additionally instructs no arithmetic
- * and falls back to the deterministic composer on failure.
+ * Invariant (NFR-3): every number in the answer comes verbatim from an
+ * approved rule card. The composer (mock or LLM) receives evidence only; the
+ * LLM path additionally instructs no arithmetic and falls back to the
+ * deterministic composer on failure.
  */
 @Service
 public class AnswerService {
@@ -33,86 +35,72 @@ public class AnswerService {
 
     private final CatalogRepository catalog;
     private final HybridRetriever retriever;
-    private final QueryGateway gateway;
     private final LlmClient llm;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public AnswerService(CatalogRepository catalog, HybridRetriever retriever,
-                         QueryGateway gateway, LlmClient llm) {
+    public AnswerService(CatalogRepository catalog, HybridRetriever retriever, LlmClient llm) {
         this.catalog = catalog;
         this.retriever = retriever;
-        this.gateway = gateway;
         this.llm = llm;
     }
 
     public record Citation(String type, String source, String detail) {}
     public record Answer(String correlationId, String answer, List<Citation> citations,
-                         String executedSql, List<Map<String, Object>> rows, boolean degraded) {}
+                         boolean retrievalDegraded) {}
 
     public Answer answer(String question, String moduleName) {
         String correlationId = UUID.randomUUID().toString();
         UUID moduleId = catalog.moduleIdByName(moduleName);
         log.info("cid={} question=\"{}\" module={}", correlationId, question, moduleName);
 
-        List<Evidence> chunks = retriever.retrieve(question, moduleId, 4);
+        Retrieved retrieved = retriever.retrieve(question, moduleId, 4);
         List<Map<String, Object>> rules = catalog.approvedRuleCards(moduleId);
+        Map<String, Object> matchedRule = matchRule(question, rules);
 
-        // Deterministic entity detection: which known product does the question mention?
-        String entity = detectEntity(question);
-        Map<String, Object> matchedRule = rules.isEmpty() ? null : rules.get(0);
+        List<Map<String, Object>> history = matchedRule == null
+                ? List.of()
+                : catalog.ruleCardHistory(moduleId, (String) matchedRule.get("driver_key"));
 
         List<Citation> citations = new ArrayList<>();
-        for (Evidence e : chunks) {
+        for (Evidence e : retrieved.evidence()) {
             citations.add(new Citation("dictionary", e.sourceDoc() + " (v" + e.docVersion() + ")",
                     snippet(e.content())));
         }
-
-        String executedSql = null;
-        List<Map<String, Object>> rows = List.of();
-        boolean degraded = false;
-
-        if (entity != null && matchedRule != null) {
-            try {
-                JsonNode rule = mapper.readTree((String) matchedRule.get("canonical_rule"));
-                QueryGateway.GroundedResult result = gateway.explainClassification(rule, entity);
-                executedSql = result.sql();
-                rows = result.rows();
-                citations.add(new Citation("rule",
-                        matchedRule.get("source_doc") + " (v" + matchedRule.get("doc_version") + ")",
-                        (String) matchedRule.get("english_text")));
-                citations.add(new Citation("data", "live query (" + rows.size() + " rows)", executedSql));
-            } catch (Exception ex) {
-                log.warn("cid={} data-layer evidence failed: {}", correlationId, ex.getMessage());
-                degraded = true; // semantic-only answer with explicit flag, never a silent guess
-            }
-        } else if (matchedRule != null) {
-            citations.add(new Citation("rule",
-                    matchedRule.get("source_doc") + " (v" + matchedRule.get("doc_version") + ")",
-                    (String) matchedRule.get("english_text")));
+        for (Map<String, Object> h : history) {
+            String type = "approved".equals(h.get("review_status")) ? "rule" : "rule-history";
+            citations.add(new Citation(type,
+                    h.get("source_doc") + " (v" + h.get("doc_version") + ")",
+                    (String) h.get("english_text")));
         }
 
-        String composed = llm.compose(question, chunks, matchedRule, rows, degraded);
+        String composed = llm.compose(question, retrieved.evidence(), history, retrieved.vectorDegraded());
         try {
             catalog.audit(correlationId, question, moduleId,
-                    mapper.writeValueAsString(citations), executedSql, composed);
+                    mapper.writeValueAsString(citations), null, composed);
         } catch (Exception e) {
             log.error("cid={} audit write failed", correlationId, e);
         }
-        return new Answer(correlationId, composed, citations, executedSql, rows, degraded);
+        return new Answer(correlationId, composed, citations, retrieved.vectorDegraded());
     }
 
-    private String detectEntity(String question) {
+    /**
+     * Deterministic rule matching: the driver key (or one of its tokens)
+     * mentioned in the question wins; otherwise fall back to the first
+     * approved card (POC stand-in for embedding-similarity selection).
+     */
+    public static Map<String, Object> matchRule(String question, List<Map<String, Object>> rules) {
+        if (rules.isEmpty()) return null;
         String q = question.toLowerCase(Locale.ROOT);
-        for (String name : gateway.knownProductNames()) {
-            if (q.contains(name.toLowerCase(Locale.ROOT))) return name;
+        for (Map<String, Object> rule : rules) {
+            String key = ((String) rule.get("driver_key")).toLowerCase(Locale.ROOT);
+            if (q.contains(key) || q.contains(key.replace('_', ' '))) return rule;
         }
-        // fall back to partial token match (e.g. "the treadmill" vs "Treadmill")
-        for (String name : gateway.knownProductNames()) {
-            for (String tok : name.toLowerCase(Locale.ROOT).split("\\s+")) {
-                if (tok.length() > 3 && q.contains(tok)) return name;
+        for (Map<String, Object> rule : rules) {
+            for (String tok : ((String) rule.get("driver_key")).toLowerCase(Locale.ROOT).split("_")) {
+                if (tok.length() > 3 && q.contains(tok)) return rule;
             }
         }
-        return null;
+        return rules.get(0);
     }
 
     private static String snippet(String content) {
